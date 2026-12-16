@@ -1344,6 +1344,37 @@ def handle_numerical_columns_with_units(sample_df, output_df, mapping, config, u
     return output_df
 
 
+def add_replicate_number(output_df, sample_df):
+    """
+    Add FAIRe-NOAA replicate_number to the output, if the sheet has values for it.
+
+    NCBI ignores sample names when it checks for identical samples, so replicates
+    need another column to tell them apart.
+
+    Args:
+        output_df (pd.DataFrame): The output BioSample metadata DataFrame
+        sample_df (pd.DataFrame): The input FAIRe sampleMetadata DataFrame
+
+    Returns:
+        pd.DataFrame: Output DataFrame, with replicate_number if it has values
+    """
+    if not {'replicate_number', 'samp_name'}.issubset(sample_df.columns):
+        return output_df
+
+    # convert_dtypes keeps whole numbers as 1, not 1.0, when some rows are blank
+    replicates = sample_df['replicate_number'].convert_dtypes()
+    if all(pd.isna(value) or _is_missing_value_token(value) for value in replicates):
+        return output_df
+
+    by_sample = {
+        str(name): '' if pd.isna(value) else str(value)
+        for name, value in zip(sample_df['samp_name'], replicates)
+    }
+    output_df['replicate_number'] = [by_sample.get(str(name), '') for name in output_df['*sample_name']]
+    print("\nAdded replicate_number, so that NCBI can tell replicates apart.")
+    return output_df
+
+
 def find_grouping_fields(df, exclude_columns=None):
     """
     Find fields in the dataframe that are suitable for grouping samples.
@@ -2793,6 +2824,8 @@ def biosample_mode(args):
     
     output_df = handle_numerical_columns_with_units(sample_df, output_df, mapping, config, use_config_file)
     
+    output_df = add_replicate_number(output_df, sample_df)
+
     # Check for duplicate rows before writing the output file
     print("\n" + "="*50)
     print("DUPLICATE ROW CHECKING")

@@ -20,6 +20,7 @@ FAIRe2NCBI is a comprehensive toolkit for converting FAIRe (FAIR evironmental) m
 - Bioproject accession handling (single value or expedition-based grouping)
 - Mandatory field validation and filling
 - Numerical column unit detection and assignment
+- Collection times converted to UTC, when `eventDate` includes a UTC offset
 - Duplicate row detection and resolution
 - Sample title generation from metadata fields
 - Optional experimentRunMetadata associatedSequences filtering (`all` / `blank_only`)

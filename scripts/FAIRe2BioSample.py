@@ -14,7 +14,7 @@ import os
 import re
 import sys
 import argparse
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 import subprocess
 import warnings
@@ -1535,6 +1535,99 @@ def check_duplicate_rows(df, exclude_columns=None):
         return False, None
 
 
+# ISO 8601 date and time, with an optional UTC offset
+_ISO_DATETIME_RE = re.compile(
+    r'(?P<date>\d{4}-\d{2}-\d{2})[T ]'
+    r'(?P<time>\d{2}:\d{2}(?P<seconds>:\d{2}(?:\.\d+)?)?)'
+    r'\s*(?P<offset>Z|[+-]\d{2}(?::?\d{2})?)?',
+    re.IGNORECASE,
+)
+
+
+def _datetime_to_utc(text):
+    """
+    Convert one date or datetime string to UTC.
+
+    Returns:
+        tuple: (text, ok). ok is False if the text has a time that can't be
+        converted, because it has no UTC offset or isn't a valid ISO 8601 datetime.
+    """
+    match = _ISO_DATETIME_RE.fullmatch(text.strip())
+    if not match:
+        has_time = re.search(r'\d:\d{2}|\dT\d{2}', text) is not None
+        return text, not has_time
+
+    offset = match.group('offset')
+    if not offset:
+        return text, False
+    if offset.upper() == 'Z':
+        return text, True
+
+    digits = offset[1:].replace(':', '').ljust(4, '0')
+    # Drop fractions of a second, which NCBI's date formats don't include
+    time = match.group('time').split('.')[0]
+    try:
+        local = datetime.fromisoformat(
+            f"{match.group('date')}T{time}{offset[0]}{digits[:2]}:{digits[2:]}"
+        )
+        utc = local.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return text, False
+    # Keep the precision of the input: don't add seconds that weren't recorded
+    return utc.strftime('%Y-%m-%dT%H:%M:%SZ' if match.group('seconds') else '%Y-%m-%dT%H:%MZ'), True
+
+
+def convert_collection_dates_to_utc(dates):
+    """
+    Convert collection dates that have a UTC offset to UTC, as NCBI requires.
+
+    Both ends of a range (start/end) are converted. Dates without a time and
+    missing-value terms don't change. Times that can't be converted don't
+    change either, and a warning lists them.
+
+    Args:
+        dates (pd.Series): Collection dates from FAIRe eventDate
+
+    Returns:
+        pd.Series: Collection dates with times in UTC where possible
+    """
+    converted = []
+    n_converted = 0
+    unconverted = []
+    for value in dates:
+        # Skip blanks, and Excel cells that hold only a date (read as midnight)
+        if pd.isna(value) or (isinstance(value, datetime) and value.time() == datetime.min.time()):
+            converted.append(value)
+            continue
+        text = str(value)
+        parts = [_datetime_to_utc(part) for part in text.split('/')]
+        new_text = '/'.join(part for part, _ in parts)
+        if not all(ok for _, ok in parts):
+            # Never convert only one end of a range
+            unconverted.append(text)
+            converted.append(value)
+        elif new_text != text:
+            n_converted += 1
+            converted.append(new_text)
+        else:
+            converted.append(value)
+
+    if n_converted:
+        print(f"\nConverted {n_converted} *collection_date value(s) to UTC.")
+    if unconverted:
+        examples = ', '.join(list(dict.fromkeys(unconverted))[:3])
+        print(
+            f"\n\033[91mWarning: {len(unconverted)} *collection_date value(s) have a time that can't be "
+            f"converted to UTC (e.g., {examples}). They were not changed. NCBI requires times in UTC, so add "
+            f"the UTC offset to eventDate (e.g., 2020-08-19T23:43:00-05:00).\033[0m"
+        )
+
+    # Return the original column if nothing changed, so Excel dates keep their format
+    if not n_converted:
+        return dates
+    return pd.Series(converted, index=dates.index, dtype=object)
+
+
 def format_lat_lon(lat, lon):
     """
     Format latitude and longitude values for BioSample metadata.
@@ -2458,6 +2551,8 @@ def biosample_mode(args):
             col_values = sample_df[sample_col].fillna('')
             # Also replace any string 'nan' values with blank
             col_values = col_values.replace('nan', '')
+            if mimarks_col == '*collection_date':
+                col_values = convert_collection_dates_to_utc(col_values)
             output_df[out_col] = col_values
         else:
             output_df[out_col] = ''

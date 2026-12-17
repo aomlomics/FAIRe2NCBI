@@ -2791,6 +2791,9 @@ def biosample_mode(args):
     print("HANDLING NUMERICAL COLUMNS WITH UNITS")
     print("="*50)
     
+    # Units turn numbers into text such as "30.0 meter". pandas 3 won't put text in a
+    # numeric column, so let every column hold both.
+    output_df = output_df.astype(object)
     output_df = handle_numerical_columns_with_units(sample_df, output_df, mapping, config, use_config_file)
     
     # Check for duplicate rows before writing the output file
